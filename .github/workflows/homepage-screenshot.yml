@@ -1,0 +1,61 @@
+name: Homepage screenshot
+
+on:
+  push:
+    paths-ignore:
+      - 'screenshots/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: homepage-screenshot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshot:
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies and Chromium
+        run: |
+          npm install --no-save --package-lock=false --no-audit --no-fund playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: Build and capture homepage
+        run: |
+          npm run build
+          mkdir -p screenshots
+          python3 -m http.server 8765 --directory _site > /tmp/homepage-server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid"' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:8765/ > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8765/ > /dev/null
+          node scripts/capture-homepage.cjs
+          printf '# Homepage screenshot\n\n![Latest homepage screenshot](latest.png)\n' > screenshots/README.md
+      - name: Commit changed screenshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add screenshots/latest.png screenshots/README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "Update homepage screenshot"
+            git push
+          fi
+      - name: Link screenshot
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          encoded_branch=$(python3 -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["BRANCH"], safe=""))')
+          echo "[View the latest homepage screenshot](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${encoded_branch}/screenshots/latest.png)" >> "$GITHUB_STEP_SUMMARY"
